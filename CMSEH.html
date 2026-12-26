@@ -82,8 +82,8 @@
 
                 <!-- Global Controls -->
                 <div class="flex items-center space-x-3">
-                    <span id="syncStatus" class="text-[11px] text-emerald-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700">
-                        <i class="fa-solid fa-cloud text-emerald-400 mr-1"></i> Verbonden
+                    <span id="syncStatus" class="text-[11px] text-amber-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700">
+                        <i class="fa-solid fa-lock mr-1"></i> Vergrendeld
                     </span>
 
                     <div class="flex items-center space-x-2 bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-700">
@@ -222,7 +222,6 @@
                             <option value="UNVERIFIED">Niet Geverifieerd</option>
                             <option value="ESTIMATED">Alleen Geschat / Inflatie (Oranje)</option>
                         </select>
-
                     </div>
                 </div>
             </div>
@@ -449,7 +448,7 @@
                         <i class="fa-solid fa-lock text-brand-500 mr-1.5"></i> Systeem Pincode Beheren
                     </h4>
                     <div class="flex gap-2 items-center">
-                        <input type="text" id="settingPinInput" placeholder="Nieuwe pincode..." class="w-48 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none">
+                        <input type="text" id="settingPinInput" placeholder="Nieuwe pincode (min. 4 tekens)..." class="w-56 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none">
                         <button onclick="saveNewPinCode()" class="bg-brand-600 hover:bg-brand-500 text-white px-3 py-1.5 rounded-lg text-xs font-semibold">Pincode Opslaan</button>
                     </div>
                 </div>
@@ -552,7 +551,7 @@
                 </button>
             </div>
 
-                        <div class="p-6 space-y-4">
+            <div class="p-6 space-y-4">
                 <div class="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
                     <h4 class="text-xs font-bold text-slate-700 uppercase">Gegevens Exporteren</h4>
                     <p class="text-xs text-slate-500">Download het overzicht van het actieve jaar of een volledige export van alle jaargangen en stamgegevens naar Excel.</p>
@@ -590,10 +589,12 @@
         const SUPABASE_KEY = 'sb_publishable_5DLJrsERiTy8GYmjE4X1Zg_Qbk8XHRz';
         const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+        let isAuthenticated = false;
+        let unlockedPin = null;
+
         let appData = {
             activeYear: new Date().getFullYear(),
             settings: {
-                pinCode: '389601',
                 inflationRate: 2.5,
                 inflationEnabled: true,
                 years: [2023, 2024, 2025, 2026, 2027],
@@ -619,63 +620,102 @@
         };
 
         let selectedCompanyIds = new Set();
-        let myCategoryChart = null;
 
-        async function initSystem() {
+        async function initSystem(pin) {
             const syncEl = document.getElementById('syncStatus');
-            try {
-                if (syncEl) syncEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-amber-400 mr-1"></i> Laden...';
-                
-                const { data, error } = await supabaseClient
-                    .from('app_data')
-                    .select('*')
-                    .eq('id', 1)
-                    .maybeSingle();
+            if (!pin) return false;
 
+            try {
+                if (syncEl) syncEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-amber-400 mr-1"></i> Verifiëren...';
+
+                const { data, error } = await supabaseClient.rpc('cms_load_app_data', { p_pin: pin });
                 if (error) throw error;
 
-                if (data && data.payload) {
-                    appData = { ...appData, ...data.payload };
-                    if (!appData.settings.yearVisibility) {
-                        appData.settings.yearVisibility = {};
-                        appData.settings.years.forEach(yr => appData.settings.yearVisibility[yr] = true);
-                    }
-                    if (!appData.settings.pinCode) {
-                        appData.settings.pinCode = '389601';
-                    }
-                    if (appData.settings.inflationRate === undefined) {
-                        appData.settings.inflationRate = 2.5;
-                    }
-                    if (appData.settings.inflationEnabled === undefined) {
-                        appData.settings.inflationEnabled = true;
-                    }
-                } else {
-                    await supabaseClient.from('app_data').upsert([{ id: 1, payload: appData }]);
+                if (data && typeof data === 'object' && Object.keys(data).length > 0) {
+                    appData = {
+                        ...appData,
+                        ...data,
+                        settings: {
+                            ...appData.settings,
+                            ...(data.settings || {})
+                        }
+                    };
                 }
 
-                if (syncEl) syncEl.innerHTML = '<i class="fa-solid fa-cloud text-emerald-400 mr-1"></i> Verbonden';
+                if (!appData.settings.yearVisibility) {
+                    appData.settings.yearVisibility = {};
+                    appData.settings.years.forEach(yr => appData.settings.yearVisibility[yr] = true);
+                }
+                if (appData.settings.inflationRate === undefined) {
+                    appData.settings.inflationRate = 2.5;
+                }
+                if (appData.settings.inflationEnabled === undefined) {
+                    appData.settings.inflationEnabled = true;
+                }
+
+                const currentYear = new Date().getFullYear();
+                if (!appData.settings.years.includes(currentYear)) {
+                    appData.settings.years.push(currentYear);
+                    appData.settings.years.sort();
+                }
+                if (appData.settings.yearVisibility[currentYear] === undefined) {
+                    appData.settings.yearVisibility[currentYear] = true;
+                }
+
+                if (!appData.activeYear || appData.settings.yearVisibility[appData.activeYear] === false) {
+                    const firstVisible = appData.settings.years.find(yr => appData.settings.yearVisibility[yr] !== false);
+                    appData.activeYear = firstVisible || currentYear;
+                }
+
+                isAuthenticated = true;
+                unlockedPin = pin;
+
+                if (syncEl) {
+                    syncEl.className = 'text-[11px] text-emerald-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700';
+                    syncEl.innerHTML = '<i class="fa-solid fa-cloud text-emerald-400 mr-1"></i> Verbonden';
+                }
+
+                sortCompaniesAlphabetically();
+                populateYearDropdowns();
+                refreshDashboard();
+                return true;
             } catch (e) {
-                console.error("Failed loading data from Supabase:", e);
-                if (syncEl) syncEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-rose-400 mr-1"></i> Verbindingsfout';
+                console.error('Failed loading data via RPC:', e);
+                isAuthenticated = false;
+                unlockedPin = null;
+                if (syncEl) {
+                    syncEl.className = 'text-[11px] text-rose-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700';
+                    syncEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-rose-400 mr-1"></i> Toegang geweigerd';
+                }
+                return false;
+            }
+        }
+
+        async function verifyPinCode(event) {
+            event.preventDefault();
+            const enteredPin = document.getElementById('pinInput').value.trim();
+            const errorEl = document.getElementById('pinErrorText');
+            const submitBtn = event.target.querySelector('button[type="submit"]');
+
+            if (!enteredPin) {
+                errorEl.textContent = 'Vul een pincode in.';
+                errorEl.classList.remove('hidden');
+                return;
             }
 
-            const currentYear = new Date().getFullYear();
-            if (!appData.settings.years.includes(currentYear)) {
-                appData.settings.years.push(currentYear);
-                appData.settings.years.sort();
-            }
-            if (appData.settings.yearVisibility[currentYear] === undefined) {
-                appData.settings.yearVisibility[currentYear] = true;
-            }
+            errorEl.classList.add('hidden');
+            if (submitBtn) submitBtn.disabled = true;
 
-            if (!appData.activeYear || appData.settings.yearVisibility[appData.activeYear] === false) {
-                const firstVisible = appData.settings.years.find(yr => appData.settings.yearVisibility[yr] !== false);
-                appData.activeYear = firstVisible || currentYear;
-            }
+            const ok = await initSystem(enteredPin);
+            if (submitBtn) submitBtn.disabled = false;
 
-            sortCompaniesAlphabetically();
-            populateYearDropdowns();
-            refreshDashboard();
+            if (ok) {
+                document.getElementById('pinLoginModal').classList.add('hidden');
+            } else {
+                errorEl.textContent = 'Onjuiste pincode of geen toegang.';
+                errorEl.classList.remove('hidden');
+                document.getElementById('pinInput').value = '';
+            }
         }
 
         function sortCompaniesAlphabetically() {
@@ -688,42 +728,38 @@
             }
         }
 
-        function verifyPinCode(event) {
-            event.preventDefault();
-            const enteredPin = document.getElementById('pinInput').value.trim();
-            const correctPin = appData.settings.pinCode || '389601';
-            const errorEl = document.getElementById('pinErrorText');
-
-            if (enteredPin === correctPin) {
-                const modal = document.getElementById('pinLoginModal');
-                modal.classList.add('hidden');
-            } else {
-                errorEl.classList.remove('hidden');
-                document.getElementById('pinInput').value = '';
-            }
-        }
-
         async function saveData() {
+            if (!isAuthenticated || !unlockedPin) {
+                console.warn('Geen geldige pincode-sessie; opslaan geblokkeerd.');
+                return false;
+            }
+
             sortCompaniesAlphabetically();
             const syncEl = document.getElementById('syncStatus');
             if (syncEl) {
+                syncEl.className = 'text-[11px] text-amber-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700';
                 syncEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-amber-400 mr-1"></i> Opslaan...';
             }
-            
-            try {
-                const { error } = await supabaseClient
-                    .from('app_data')
-                    .upsert({ id: 1, payload: appData });
 
+            try {
+                const { error } = await supabaseClient.rpc('cms_save_app_data', {
+                    p_pin: unlockedPin,
+                    p_payload: appData
+                });
                 if (error) throw error;
+
                 if (syncEl) {
+                    syncEl.className = 'text-[11px] text-emerald-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700';
                     syncEl.innerHTML = '<i class="fa-solid fa-cloud text-emerald-400 mr-1"></i> Verbonden';
                 }
+                return true;
             } catch (e) {
-                console.error("Failed saving data to Supabase:", e);
+                console.error('Failed saving data via RPC:', e);
                 if (syncEl) {
+                    syncEl.className = 'text-[11px] text-rose-400 hidden sm:inline-block bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700';
                     syncEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-rose-400 mr-1"></i> Opslaan mislukt';
                 }
+                return false;
             }
         }
 
@@ -761,7 +797,6 @@
         function calculateCompanyYearlyCosts(company, year, categoryFilter = 'ALL') {
             let matchedContractCost = 0;
             let matchedExtraCost = 0;
-            let isEstimated = false;
 
             const targetYear = parseInt(year, 10);
             const prevYear = targetYear - 1;
@@ -785,10 +820,7 @@
                 if (prevCosts.contractCost > 0) {
                     const inflationRate = parseFloat(appData.settings.inflationRate) || 0;
                     const inflationFactor = 1 + (inflationRate / 100);
-                    
                     matchedContractCost = prevCosts.contractCost * inflationFactor;
-                    matchedExtraCost = 0;
-                    isEstimated = true;
 
                     return {
                         contractCost: matchedContractCost,
@@ -824,7 +856,6 @@
                         
                         if (exCat === 'Fixed' || exCat === 'Fixed extra') {
                             const exMatches = (categoryFilter === 'ALL' || exCat === categoryFilter);
-
                             if (exMatches) {
                                 if (exCat === 'Fixed extra') {
                                     matchedExtraCost += exAmt;
@@ -909,7 +940,6 @@
 
         function getCompanyYearPoNumbers(yearInfo) {
             if (!yearInfo) return '-';
-            
             const poSet = new Set();
 
             if (Array.isArray(yearInfo.contractItems)) {
@@ -938,9 +968,6 @@
             let activeCount = 0;
             let inactiveCount = 0;
 
-            const categoryTotals = {};
-            appData.settings.categories.forEach(cat => categoryTotals[cat] = 0);
-
             appData.companies.forEach(comp => {
                 if (comp.active === false) {
                     inactiveCount++;
@@ -951,8 +978,6 @@
                 if (comp.active !== false) {
                     const costs = calculateCompanyYearlyCosts(comp, curYear);
                     const cat = comp.category || 'Overig';
-                    
-                    categoryTotals[cat] = (categoryTotals[cat] || 0) + costs.totalCost;
 
                     if (cat === 'Fixed' || cat === 'Fixed extra') {
                         totalContractCosts += costs.contractCost;
@@ -976,11 +1001,7 @@
             const remEl = document.getElementById('kpiRemaining');
             if (remEl) {
                 remEl.textContent = formatCurrency(remainingBudget);
-                if (remainingBudget < 0) {
-                    remEl.className = 'text-2xl font-bold text-rose-600';
-                } else {
-                    remEl.className = 'text-2xl font-bold text-emerald-600';
-                }
+                remEl.className = remainingBudget < 0 ? 'text-2xl font-bold text-rose-600' : 'text-2xl font-bold text-emerald-600';
             }
 
             const pct = budget > 0 ? ((remainingBudget / budget) * 100).toFixed(1) : 0;
@@ -1023,44 +1044,39 @@
         }
 
         function getFilteredCompanies() {
-    const searchVal = (document.getElementById('filterSearch')?.value || '').toLowerCase().trim();
-    const catVal = document.getElementById('filterCategory')?.value || 'ALL';
-    const statusVal = document.getElementById('filterStatus')?.value || 'ACTIVE';
-    const verifiedVal = document.getElementById('filterVerified')?.value || 'ALL';
-    const curYear = appData.activeYear;
+            const searchVal = (document.getElementById('filterSearch')?.value || '').toLowerCase().trim();
+            const catVal = document.getElementById('filterCategory')?.value || 'ALL';
+            const statusVal = document.getElementById('filterStatus')?.value || 'ACTIVE';
+            const verifiedVal = document.getElementById('filterVerified')?.value || 'ALL';
+            const curYear = appData.activeYear;
 
-    return appData.companies.filter(comp => {
-        const nameMatch = (comp.name || '').toLowerCase().includes(searchVal);
-        const descMatch = (comp.description || '').toLowerCase().includes(searchVal);
-        if (!nameMatch && !descMatch) return false;
+            return appData.companies.filter(comp => {
+                const nameMatch = (comp.name || '').toLowerCase().includes(searchVal);
+                const descMatch = (comp.description || '').toLowerCase().includes(searchVal);
+                if (!nameMatch && !descMatch) return false;
 
-        if (statusVal === 'ACTIVE' && comp.active === false) return false;
-        if (statusVal === 'INACTIVE' && comp.active !== false) return false;
+                if (statusVal === 'ACTIVE' && comp.active === false) return false;
+                if (statusVal === 'INACTIVE' && comp.active !== false) return false;
 
-        const yearInfo = comp.yearlyData ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)] || {}) : {};
+                const yearInfo = comp.yearlyData ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)] || {}) : {};
 
-        if (catVal !== 'ALL') {
-            const mainCatMatch = (comp.category === catVal);
-            const hasExtraCatMatch = Array.isArray(yearInfo.extraCosts) && yearInfo.extraCosts.some(ex => ex.category === catVal);
+                if (catVal !== 'ALL') {
+                    const mainCatMatch = (comp.category === catVal);
+                    const hasExtraCatMatch = Array.isArray(yearInfo.extraCosts) && yearInfo.extraCosts.some(ex => ex.category === catVal);
+                    if (!mainCatMatch && !hasExtraCatMatch) return false;
+                }
 
-            if (!mainCatMatch && !hasExtraCatMatch) {
-                return false;
-            }
+                const isVerified = yearInfo && (yearInfo.verified === true || yearInfo.verified === 'true');
+                if (verifiedVal === 'VERIFIED' && !isVerified) return false;
+                if (verifiedVal === 'UNVERIFIED' && isVerified) return false;
+                if (verifiedVal === 'ESTIMATED') {
+                    const costs = calculateCompanyYearlyCosts(comp, curYear, catVal);
+                    if (!costs.isEstimated) return false;
+                }
+
+                return true;
+            });
         }
-
-        const isVerified = yearInfo && (yearInfo.verified === true || yearInfo.verified === 'true');
-        if (verifiedVal === 'VERIFIED' && !isVerified) return false;
-        if (verifiedVal === 'UNVERIFIED' && isVerified) return false;
-
-        if (verifiedVal === 'ESTIMATED') {
-            const costs = calculateCompanyYearlyCosts(comp, curYear, catVal);
-            if (!costs.isEstimated) return false;
-        }
-
-        return true;
-    });
-}
-
 
         function renderCompanyTable() {
             sortCompaniesAlphabetically();
@@ -1076,8 +1092,7 @@
 
             const masterCheckbox = document.getElementById('masterCheckbox');
             if (masterCheckbox && filteredCompanies.length > 0) {
-                const allVisibleSelected = filteredCompanies.every(comp => selectedCompanyIds.has(comp.id));
-                masterCheckbox.checked = allVisibleSelected;
+                masterCheckbox.checked = filteredCompanies.every(comp => selectedCompanyIds.has(comp.id));
             } else if (masterCheckbox) {
                 masterCheckbox.checked = false;
             }
@@ -1097,9 +1112,7 @@
             filteredCompanies.forEach(comp => {
                 const isSelected = selectedCompanyIds.has(comp.id);
                 const costs = calculateCompanyYearlyCosts(comp, curYear, catVal);
-                
                 const yearInfo = comp.yearlyData ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)] || {}) : {};
-
                 const isYearActiveForCompany = yearInfo && (yearInfo.verified === true || yearInfo.verified === 'true');
 
                 const poNumbers = getCompanyYearPoNumbers(yearInfo);
@@ -1107,13 +1120,11 @@
                 const hasExtra = Array.isArray(yearInfo.extraCosts) && yearInfo.extraCosts.length > 0;
 
                 const contractCount = Array.isArray(yearInfo.contractItems) ? yearInfo.contractItems.length : (yearInfo.contractAmount > 0 ? 1 : 0);
-                let contractBadgeHtml = '';
-                if (contractCount > 1) {
-                    contractBadgeHtml = `<span class="ml-1.5 px-1.5 py-0.5 bg-brand-50 text-brand-700 border border-brand-200 rounded text-[10px] font-semibold" title="${contractCount} contractregels in ${curYear}">+${contractCount} contracten</span>`;
-                }
+                const contractBadgeHtml = contractCount > 1
+                    ? `<span class="ml-1.5 px-1.5 py-0.5 bg-brand-50 text-brand-700 border border-brand-200 rounded text-[10px] font-semibold" title="${contractCount} contractregels in ${curYear}">+${contractCount} contracten</span>`
+                    : '';
 
                 const tr = document.createElement('tr');
-                
                 let rowBgClass = 'hover:bg-slate-50';
                 if (comp.active === false) {
                     rowBgClass = 'opacity-50 bg-slate-50';
@@ -1123,17 +1134,16 @@
                     rowBgClass = 'bg-emerald-100/80 hover:bg-emerald-200/75';
                 }
 
-                let costDisplayHtml = formatCurrency(costs.totalCost);
-                if (costs.isEstimated) {
-                    costDisplayHtml = `
+                const costDisplayHtml = costs.isEstimated
+                    ? `
                         <div class="flex flex-col items-end">
                             <span class="font-bold text-amber-900">${formatCurrency(costs.totalCost)}</span>
                             <span class="text-[9px] px-1.5 py-0.2 bg-amber-200/80 text-amber-900 rounded font-semibold border border-amber-300" title="Berekend op basis van vorig jaar contractbedrag + ${inflationRate}% inflatie">
                                 <i class="fa-solid fa-chart-line text-[8px] mr-1"></i>Geschat (+${inflationRate}%)
                             </span>
                         </div>
-                    `;
-                }
+                    `
+                    : formatCurrency(costs.totalCost);
 
                 tr.className = `transition-colors ${rowBgClass}`;
                 tr.innerHTML = `
@@ -1167,7 +1177,7 @@
                     const subTr = document.createElement('tr');
                     subTr.id = `extra-row-${comp.id}`;
                     subTr.className = 'hidden bg-amber-50/40 border-b border-amber-100';
-                    let extraRowsHtml = yearInfo.extraCosts.map(ex => `
+                    const extraRowsHtml = yearInfo.extraCosts.map(ex => `
                         <div class="flex justify-between items-center text-xs text-slate-700 py-1 border-b border-amber-100/60 last:border-0">
                             <div>
                                 <strong class="text-slate-900">${escapeHtml(ex.description || 'Extra kosten')}</strong>
@@ -1196,31 +1206,21 @@
 
         function toggleExtraRow(compId) {
             const row = document.getElementById(`extra-row-${compId}`);
-            if (row) {
-                row.classList.toggle('hidden');
-            }
+            if (row) row.classList.toggle('hidden');
         }
 
         function toggleSelectCompany(id, checked) {
-            if (checked) {
-                selectedCompanyIds.add(id);
-            } else {
-                selectedCompanyIds.delete(id);
-            }
+            if (checked) selectedCompanyIds.add(id);
+            else selectedCompanyIds.delete(id);
             updateSelectedTotal();
         }
 
         function toggleMasterCheckbox(checked) {
             const filteredCompanies = getFilteredCompanies();
-
             filteredCompanies.forEach(comp => {
-                if (checked) {
-                    selectedCompanyIds.add(comp.id);
-                } else {
-                    selectedCompanyIds.delete(comp.id);
-                }
+                if (checked) selectedCompanyIds.add(comp.id);
+                else selectedCompanyIds.delete(comp.id);
             });
-
             renderCompanyTable();
         }
 
@@ -1229,12 +1229,8 @@
             if (master) master.checked = selectAll;
 
             if (!selectAll) {
-                const filteredCompanies = getFilteredCompanies();
-                filteredCompanies.forEach(comp => {
-                    selectedCompanyIds.delete(comp.id);
-                });
+                getFilteredCompanies().forEach(comp => selectedCompanyIds.delete(comp.id));
             }
-
             toggleMasterCheckbox(selectAll);
         }
 
@@ -1271,9 +1267,7 @@
             form.reset();
 
             populateDropdownOptions();
-
-            const isEditMode = !companyId;
-            setCompanyModalEditState(isEditMode);
+            setCompanyModalEditState(!companyId);
 
             if (companyId) {
                 const company = appData.companies.find(c => c.id === companyId);
@@ -1281,20 +1275,14 @@
 
                 document.getElementById('editCompanyId').value = company.id;
                 document.getElementById('modalCompanyNameTitle').textContent = company.name;
-
                 document.getElementById('inpCompName').value = company.name || '';
                 document.getElementById('inpCompActive').value = company.active !== false ? 'true' : 'false';
                 
                 const btnDelete = document.getElementById('btnDeleteCompany');
                 const deleteNotice = document.getElementById('deleteNoticeText');
                 if (btnDelete && deleteNotice) {
-                    if (company.active === false) {
-                        btnDelete.classList.remove('hidden');
-                        deleteNotice.classList.add('hidden');
-                    } else {
-                        btnDelete.classList.add('hidden');
-                        deleteNotice.classList.remove('hidden');
-                    }
+                    btnDelete.classList.toggle('hidden', company.active !== false);
+                    deleteNotice.classList.toggle('hidden', company.active === false);
                 }
 
                 document.getElementById('inpContractName').value = company.contractName || '';
@@ -1309,22 +1297,16 @@
                 document.getElementById('inpCompStartDate').value = company.startDate || '';
                 document.getElementById('inpCompDuration').value = company.durationMonths || 12;
                 document.getElementById('inpCompCompulsory').value = company.compulsory || 'Nee';
-                                
                 document.getElementById('inpLinkContract').value = company.linkContract || '';
                 document.getElementById('inpLinkReport').value = company.linkReport || '';
                 renderShortcutButtons(company.linkContract, company.linkReport);
-
                 renderYearlyBreakdownCards(company.yearlyData || {}, company.contractName || '');
             } else {
                 document.getElementById('editCompanyId').value = '';
                 document.getElementById('modalCompanyNameTitle').textContent = 'Nieuw Bedrijf Opvoeren';
                 document.getElementById('inpCompActive').value = 'true';
-
-                const btnDelete = document.getElementById('btnDeleteCompany');
-                const deleteNotice = document.getElementById('deleteNoticeText');
-                if (btnDelete) btnDelete.classList.add('hidden');
-                if (deleteNotice) deleteNotice.classList.remove('hidden');
-
+                document.getElementById('btnDeleteCompany')?.classList.add('hidden');
+                document.getElementById('deleteNoticeText')?.classList.remove('hidden');
                 document.getElementById('inpLinkContract').value = '';
                 document.getElementById('inpLinkReport').value = '';
                 renderShortcutButtons('', '');
@@ -1351,7 +1333,6 @@
             if (confirm(`Weet je zeker dat je het inactieve bedrijf "${comp.name}" definitief wilt verwijderen uit het systeem?`)) {
                 appData.companies = appData.companies.filter(c => c.id !== compId);
                 selectedCompanyIds.delete(compId);
-
                 saveData();
                 closeCompanyModal();
                 refreshDashboard();
@@ -1371,49 +1352,26 @@
             const containerReport = document.getElementById('btnContainerReport');
             if (!containerContract || !containerReport) return;
 
-            if (contractUrl && contractUrl.trim() !== '') {
-                containerContract.innerHTML = `
-                    <a href="${escapeHtml(contractUrl)}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand-50 hover:bg-brand-100 text-brand-700 text-xs font-semibold rounded-lg border border-brand-200 transition-colors">
-                        <i class="fa-solid fa-external-link-alt text-[10px]"></i> Open Contract
-                    </a>
-                `;
-            } else {
-                containerContract.innerHTML = `<span class="text-[11px] text-slate-400 italic">Geen link ingesteld</span>`;
-            }
+            containerContract.innerHTML = (contractUrl && contractUrl.trim() !== '')
+                ? `<a href="${escapeHtml(contractUrl)}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-brand-50 hover:bg-brand-100 text-brand-700 text-xs font-semibold rounded-lg border border-brand-200 transition-colors"><i class="fa-solid fa-external-link-alt text-[10px]"></i> Open Contract</a>`
+                : `<span class="text-[11px] text-slate-400 italic">Geen link ingesteld</span>`;
 
-            if (reportUrl && reportUrl.trim() !== '') {
-                containerReport.innerHTML = `
-                    <a href="${escapeHtml(reportUrl)}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold rounded-lg border border-emerald-200 transition-colors">
-                        <i class="fa-solid fa-external-link-alt text-[10px]"></i> Open Rapport
-                    </a>
-                `;
-            } else {
-                containerReport.innerHTML = `<span class="text-[11px] text-slate-400 italic">Geen link ingesteld</span>`;
-            }
+            containerReport.innerHTML = (reportUrl && reportUrl.trim() !== '')
+                ? `<a href="${escapeHtml(reportUrl)}" target="_blank" class="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold rounded-lg border border-emerald-200 transition-colors"><i class="fa-solid fa-external-link-alt text-[10px]"></i> Open Rapport</a>`
+                : `<span class="text-[11px] text-slate-400 italic">Geen link ingesteld</span>`;
         }
 
         function setCompanyModalEditState(isEditing) {
-            const inputs = document.querySelectorAll('.inp-editable');
-            inputs.forEach(inp => {
-                inp.disabled = !isEditing;
-            });
-
+            document.querySelectorAll('.inp-editable').forEach(inp => { inp.disabled = !isEditing; });
             const btnSave = document.getElementById('btnSaveCompany');
             const btnText = document.getElementById('btnToggleEditModeText');
-
-            if (isEditing) {
-                btnSave.classList.remove('hidden');
-                btnText.textContent = 'Leesmodus';
-            } else {
-                btnSave.classList.add('hidden');
-                btnText.textContent = 'Bewerken';
-            }
+            btnSave.classList.toggle('hidden', !isEditing);
+            btnText.textContent = isEditing ? 'Leesmodus' : 'Bewerken';
         }
 
         function toggleEditMode() {
             const btnSave = document.getElementById('btnSaveCompany');
-            const isCurrentlyEditing = !btnSave.classList.contains('hidden');
-            setCompanyModalEditState(!isCurrentlyEditing);
+            setCompanyModalEditState(btnSave.classList.contains('hidden'));
         }
 
         function populateDropdownOptions() {
@@ -1433,7 +1391,6 @@
             container.innerHTML = '';
 
             const fallbackName = defaultContractName.trim() !== '' ? defaultContractName : 'Contract';
-
             const visibleYears = appData.settings.years.filter(yr => !appData.settings.yearVisibility || appData.settings.yearVisibility[yr] !== false);
 
             if (visibleYears.length === 0) {
@@ -1442,15 +1399,7 @@
             }
 
             visibleYears.forEach(yr => {
-                const yrData = yearlyData[yr] || {
-                    contractAmount: 0,
-                    contractItems: [],
-                    yearType: 'Boekjaar',
-                    poNumber: '',
-                    verified: false,
-                    extraCosts: []
-                };
-
+                const yrData = yearlyData[yr] || { contractAmount: 0, contractItems: [], yearType: 'Boekjaar', poNumber: '', verified: false, extraCosts: [] };
                 const card = document.createElement('div');
                 card.id = `year-card-${yr}`;
                 card.className = `p-4 rounded-xl border transition-all ${yrData.verified ? 'year-card-verified border-emerald-300' : 'bg-slate-50 border-slate-200/80'}`;
@@ -1474,7 +1423,6 @@
                         </div>
                     </div>
 
-                    <!-- Contractbedragen Sectie met PO Per Regel -->
                     <div class="bg-white/80 p-3 rounded-lg border border-slate-200/60 mb-3">
                         <div class="flex justify-between items-center mb-2">
                             <span class="text-[11px] font-bold text-brand-700"><i class="fa-solid fa-file-contract mr-1"></i> Contract Bedragen / Onderdelen &amp; PO</span>
@@ -1485,7 +1433,6 @@
                         <div id="contract-items-list-${yr}" class="space-y-2"></div>
                     </div>
 
-                    <!-- Extra Kosten Sectie -->
                     <div class="bg-white/80 p-3 rounded-lg border border-slate-200/60">
                         <div class="flex justify-between items-center mb-2">
                             <span class="text-[11px] font-bold text-slate-700"><i class="fa-solid fa-receipt mr-1"></i> Extra Kosten Voor Jaar ${yr}</span>
@@ -1551,13 +1498,10 @@
         function toggleYearVerified(yr, isChecked) {
             const card = document.getElementById(`year-card-${yr}`);
             if (card) {
-                if (isChecked) {
-                    card.classList.add('year-card-verified', 'border-emerald-300');
-                    card.classList.remove('bg-slate-50', 'border-slate-200/80');
-                } else {
-                    card.classList.remove('year-card-verified', 'border-emerald-300');
-                    card.classList.add('bg-slate-50', 'border-slate-200/80');
-                }
+                card.classList.toggle('year-card-verified', isChecked);
+                card.classList.toggle('border-emerald-300', isChecked);
+                card.classList.toggle('bg-slate-50', !isChecked);
+                card.classList.toggle('border-slate-200/80', !isChecked);
             }
         }
 
@@ -1577,9 +1521,7 @@
                     <input type="text" placeholder="Omschrijving..." value="${escapeHtml(data ? data.description || '' : '')}" class="inp-editable ex-desc w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none">
                 </div>
                 <div class="col-span-3">
-                    <select class="inp-editable ex-cat w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none">
-                        ${catOptions}
-                    </select>
+                    <select class="inp-editable ex-cat w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none">${catOptions}</select>
                 </div>
                 <div class="col-span-2">
                     <input type="number" step="0.01" placeholder="Bedrag (€)" value="${data ? data.amount || '' : ''}" class="inp-editable ex-amt w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none">
@@ -1611,12 +1553,9 @@
                 return;
             }
 
-            if (!compId) {
-                const exists = appData.companies.some(c => c.name.toLowerCase() === name.toLowerCase());
-                if (exists) {
-                    alert(`Een bedrijf met de naam "${name}" bestaat al in het systeem.`);
-                    return;
-                }
+            if (!compId && appData.companies.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                alert(`Een bedrijf met de naam "${name}" bestaat al in het systeem.`);
+                return;
             }
 
             const yearlyData = {};
@@ -1625,43 +1564,28 @@
                 const yearType = document.getElementById(`yr-type-${yr}`)?.value || 'Boekjaar';
 
                 const contractItems = [];
-                const contractContainer = document.getElementById(`contract-items-list-${yr}`);
-                if (contractContainer) {
-                    contractContainer.querySelectorAll('[id^="ci_"]').forEach(row => {
-                        const desc = row.querySelector('.ci-desc')?.value || '';
-                        const amount = parseFloat(row.querySelector('.ci-amt')?.value) || 0;
-                        const po = row.querySelector('.ci-po')?.value || '';
-                        if (amount > 0 || desc || po) {
-                            contractItems.push({ description: desc, amount: amount, poNumber: po });
-                        }
-                    });
-                }
+                document.getElementById(`contract-items-list-${yr}`)?.querySelectorAll('[id^="ci_"]').forEach(row => {
+                    const desc = row.querySelector('.ci-desc')?.value || '';
+                    const amount = parseFloat(row.querySelector('.ci-amt')?.value) || 0;
+                    const po = row.querySelector('.ci-po')?.value || '';
+                    if (amount > 0 || desc || po) contractItems.push({ description: desc, amount, poNumber: po });
+                });
 
                 const extraCosts = [];
-                const extraContainer = document.getElementById(`extra-costs-list-${yr}`);
-                if (extraContainer) {
-                    extraContainer.querySelectorAll('[id^="ex_"]').forEach(row => {
-                        const desc = row.querySelector('.ex-desc')?.value || '';
-                        const cat = row.querySelector('.ex-cat')?.value || '';
-                        const amount = parseFloat(row.querySelector('.ex-amt')?.value) || 0;
-                        const po = row.querySelector('.ex-po')?.value || '';
-                        if (amount > 0 || desc || po) {
-                            extraCosts.push({ description: desc, category: cat, amount: amount, poNumber: po });
-                        }
-                    });
-                }
+                document.getElementById(`extra-costs-list-${yr}`)?.querySelectorAll('[id^="ex_"]').forEach(row => {
+                    const desc = row.querySelector('.ex-desc')?.value || '';
+                    const cat = row.querySelector('.ex-cat')?.value || '';
+                    const amount = parseFloat(row.querySelector('.ex-amt')?.value) || 0;
+                    const po = row.querySelector('.ex-po')?.value || '';
+                    if (amount > 0 || desc || po) extraCosts.push({ description: desc, category: cat, amount, poNumber: po });
+                });
 
-                yearlyData[yr] = {
-                    contractItems: contractItems,
-                    yearType: yearType,
-                    verified: verified,
-                    extraCosts: extraCosts
-                };
+                yearlyData[yr] = { contractItems, yearType, verified, extraCosts };
             });
 
             const companyPayload = {
                 id: compId || 'comp_' + Date.now(),
-                name: name,
+                name,
                 active: document.getElementById('inpCompActive').value === 'true',
                 contractName: document.getElementById('inpContractName').value,
                 phone: document.getElementById('inpCompPhone').value,
@@ -1673,13 +1597,11 @@
                 department: document.getElementById('inpCompDepartment').value,
                 contractType: document.getElementById('inpCompContractType').value,
                 startDate: document.getElementById('inpCompStartDate').value,
-                
                 linkContract: document.getElementById('inpLinkContract').value.trim(),
                 linkReport: document.getElementById('inpLinkReport').value.trim(),
-
                 durationMonths: parseInt(document.getElementById('inpCompDuration').value, 10) || 12,
                 compulsory: document.getElementById('inpCompCompulsory').value,
-                yearlyData: yearlyData
+                yearlyData
             };
 
             if (compId) {
@@ -1702,7 +1624,7 @@
             renderBudgetSettingsTable();
 
             const pinInput = document.getElementById('settingPinInput');
-            if (pinInput) pinInput.value = appData.settings.pinCode || '389601';
+            if (pinInput) pinInput.value = '';
 
             const inflationInput = document.getElementById('settingInflationInput');
             if (inflationInput) inflationInput.value = appData.settings.inflationRate ?? 2.5;
@@ -1728,15 +1650,31 @@
             refreshDashboard();
         }
 
-        function saveNewPinCode() {
+        async function saveNewPinCode() {
             const newPin = document.getElementById('settingPinInput')?.value.trim();
-            if (!newPin) {
-                alert('Voer een geldige pincode in.');
+            if (!newPin || newPin.length < 4) {
+                alert('Voer een pincode in van minimaal 4 tekens.');
                 return;
             }
-            appData.settings.pinCode = newPin;
-            saveData();
-            alert('Pincode succesvol gewijzigd en opgeslagen!');
+            if (!isAuthenticated || !unlockedPin) {
+                alert('Je bent niet ingelogd.');
+                return;
+            }
+
+            try {
+                const { error } = await supabaseClient.rpc('cms_set_pin', {
+                    p_current_pin: unlockedPin,
+                    p_new_pin: newPin
+                });
+                if (error) throw error;
+
+                unlockedPin = newPin;
+                document.getElementById('settingPinInput').value = '';
+                alert('Pincode succesvol gewijzigd in de database!');
+            } catch (e) {
+                console.error('Pin update failed:', e);
+                alert('Pincode wijzigen mislukt. Controleer of je huidige pincode klopt.');
+            }
         }
 
         function saveInflationRate() {
@@ -1793,24 +1731,16 @@
             if (!tbody) return;
             tbody.innerHTML = '';
 
-            if (!appData.settings.yearVisibility) {
-                appData.settings.yearVisibility = {};
-            }
+            if (!appData.settings.yearVisibility) appData.settings.yearVisibility = {};
 
             appData.settings.years.forEach(yr => {
                 const isVisible = appData.settings.yearVisibility[yr] !== false;
                 const tr = document.createElement('tr');
                 tr.innerHTML = `
                     <td class="p-2 font-bold text-slate-800">${yr}</td>
-                    <td class="p-2">
-                        <input type="number" id="budget-input-${yr}" value="${appData.settings.budgets[yr] || 0}" class="w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none">
-                    </td>
-                    <td class="p-2 text-center">
-                        <input type="checkbox" id="visibility-input-${yr}" ${isVisible ? 'checked' : ''} class="rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer">
-                    </td>
-                    <td class="p-2 text-right">
-                        <button onclick="saveSingleBudget(${yr})" class="bg-brand-600 hover:bg-brand-500 text-white px-2 py-1 rounded text-[11px] font-semibold">Opslaan</button>
-                    </td>
+                    <td class="p-2"><input type="number" id="budget-input-${yr}" value="${appData.settings.budgets[yr] || 0}" class="w-full px-2 py-1 text-xs border border-slate-200 rounded focus:outline-none"></td>
+                    <td class="p-2 text-center"><input type="checkbox" id="visibility-input-${yr}" ${isVisible ? 'checked' : ''} class="rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"></td>
+                    <td class="p-2 text-right"><button onclick="saveSingleBudget(${yr})" class="bg-brand-600 hover:bg-brand-500 text-white px-2 py-1 rounded text-[11px] font-semibold">Opslaan</button></td>
                 `;
                 tbody.appendChild(tr);
             });
@@ -1885,7 +1815,7 @@
             appData.companies.forEach(comp => {
                 const yearInfo = (comp.yearlyData && (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)])) ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)]) : {};
                 const yearType = yearInfo.yearType || 'Boekjaar';
-                let contractFactor = (yearType === 'Kalenderjaar') ? (9 / 12) : 1;
+                const contractFactor = (yearType === 'Kalenderjaar') ? (9 / 12) : 1;
 
                 let itemsToExport = yearInfo.contractItems || [];
                 if (itemsToExport.length === 0 && (yearInfo.contractAmount > 0 || yearInfo.poNumber)) {
@@ -1895,7 +1825,6 @@
                 if (itemsToExport.length > 0) {
                     itemsToExport.forEach(ci => {
                         const rawAmt = parseFloat(ci.amount) || 0;
-                        const finalAmt = rawAmt * contractFactor;
                         rows.push({
                             'Bedrijfsnaam': comp.name,
                             'Status': comp.active !== false ? 'Actief' : 'Inactief',
@@ -1905,7 +1834,7 @@
                             'Categorie': comp.category || '',
                             'Afdeling': comp.department || '',
                             'Type Jaar': yearType,
-                            'Bedrag (€)': finalAmt,
+                            'Bedrag (€)': rawAmt * contractFactor,
                             'PO Nummer': ci.poNumber || '-'
                         });
                     });
@@ -1915,11 +1844,7 @@
                     yearInfo.extraCosts.forEach(ex => {
                         const exAmt = parseFloat(ex.amount) || 0;
                         const exCat = ex.category || 'Overig';
-                        
-                        let exFinalAmt = exAmt;
-                        if (exCat !== 'Fixed extra') {
-                            exFinalAmt = exAmt * contractFactor;
-                        }
+                        const exFinalAmt = (exCat === 'Fixed extra') ? exAmt : (exAmt * contractFactor);
 
                         rows.push({
                             'Bedrijfsnaam': comp.name,
@@ -1955,182 +1880,166 @@
             const worksheet = XLSX.utils.json_to_sheet(rows);
             const workbook = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(workbook, worksheet, `Contracten ${curYear}`);
-
             XLSX.writeFile(workbook, `Contracten_Overzicht_${curYear}.xlsx`);
         }
+
         function exportAllYearsToExcel() {
-    sortCompaniesAlphabetically();
+            sortCompaniesAlphabetically();
 
-    const years = Array.isArray(appData.settings.years) && appData.settings.years.length > 0
-        ? [...appData.settings.years].sort((a, b) => a - b)
-        : [appData.activeYear];
+            const years = Array.isArray(appData.settings.years) && appData.settings.years.length > 0
+                ? [...appData.settings.years].sort((a, b) => a - b)
+                : [appData.activeYear];
 
-    // 1. Tabblad: Alle Jaargangen (contractregels + extra kosten + alle stamgegevens)
-    const allYearsRows = [];
+            const allYearsRows = [];
 
-    appData.companies.forEach(comp => {
-        const baseFields = {
-            'Bedrijf ID': comp.id || '',
-            'Bedrijfsnaam': comp.name || '',
-            'Status': comp.active !== false ? 'Actief' : 'Inactief',
-            'Contractnaam': comp.contractName || '',
-            'Categorie': comp.category || '',
-            'Afdeling': comp.department || '',
-            'Soort Contract': comp.contractType || '',
-            'Organisatie / Naam': comp.orgName || '',
-            'Telefoonnummer': comp.phone || '',
-            'E-mailadres': comp.email || '',
-            'Adresgegevens': comp.address || '',
-            'Omschrijving Werkzaamheden': comp.description || '',
-            'Start Contractdatum': comp.startDate || '',
-            'Duur (maanden)': comp.durationMonths ?? '',
-            'Compulsory': comp.compulsory || 'Nee',
-            'Link Contract': comp.linkContract || '',
-            'Link Rapport': comp.linkReport || ''
-        };
+            appData.companies.forEach(comp => {
+                const baseFields = {
+                    'Bedrijf ID': comp.id || '',
+                    'Bedrijfsnaam': comp.name || '',
+                    'Status': comp.active !== false ? 'Actief' : 'Inactief',
+                    'Contractnaam': comp.contractName || '',
+                    'Categorie': comp.category || '',
+                    'Afdeling': comp.department || '',
+                    'Soort Contract': comp.contractType || '',
+                    'Organisatie / Naam': comp.orgName || '',
+                    'Telefoonnummer': comp.phone || '',
+                    'E-mailadres': comp.email || '',
+                    'Adresgegevens': comp.address || '',
+                    'Omschrijving Werkzaamheden': comp.description || '',
+                    'Start Contractdatum': comp.startDate || '',
+                    'Duur (maanden)': comp.durationMonths ?? '',
+                    'Compulsory': comp.compulsory || 'Nee',
+                    'Link Contract': comp.linkContract || '',
+                    'Link Rapport': comp.linkReport || ''
+                };
 
-        years.forEach(yr => {
-            const yearInfo = (comp.yearlyData && (comp.yearlyData[yr] || comp.yearlyData[String(yr)]))
-                ? (comp.yearlyData[yr] || comp.yearlyData[String(yr)])
-                : {};
-            const yearType = yearInfo.yearType || 'Boekjaar';
-            const verified = (yearInfo.verified === true || yearInfo.verified === 'true') ? 'Ja' : 'Nee';
-            const contractFactor = (yearType === 'Kalenderjaar') ? (9 / 12) : 1;
+                years.forEach(yr => {
+                    const yearInfo = (comp.yearlyData && (comp.yearlyData[yr] || comp.yearlyData[String(yr)]))
+                        ? (comp.yearlyData[yr] || comp.yearlyData[String(yr)])
+                        : {};
+                    const yearType = yearInfo.yearType || 'Boekjaar';
+                    const verified = (yearInfo.verified === true || yearInfo.verified === 'true') ? 'Ja' : 'Nee';
+                    const contractFactor = (yearType === 'Kalenderjaar') ? (9 / 12) : 1;
 
-            let contractItems = Array.isArray(yearInfo.contractItems) ? yearInfo.contractItems : [];
-            if (contractItems.length === 0 && (yearInfo.contractAmount > 0 || yearInfo.poNumber)) {
-                contractItems = [{
-                    description: comp.contractName || 'Contract',
-                    amount: yearInfo.contractAmount || 0,
-                    poNumber: yearInfo.poNumber || ''
-                }];
-            }
+                    let contractItems = Array.isArray(yearInfo.contractItems) ? yearInfo.contractItems : [];
+                    if (contractItems.length === 0 && (yearInfo.contractAmount > 0 || yearInfo.poNumber)) {
+                        contractItems = [{ description: comp.contractName || 'Contract', amount: yearInfo.contractAmount || 0, poNumber: yearInfo.poNumber || '' }];
+                    }
 
-            const extraCosts = Array.isArray(yearInfo.extraCosts) ? yearInfo.extraCosts : [];
+                    const extraCosts = Array.isArray(yearInfo.extraCosts) ? yearInfo.extraCosts : [];
 
-            if (contractItems.length > 0) {
-                contractItems.forEach(ci => {
-                    const rawAmt = parseFloat(ci.amount) || 0;
-                    allYearsRows.push({
-                        'Jaar': yr,
-                        ...baseFields,
-                        'Type Jaar': yearType,
-                        'Geverifieerd (Groen)': verified,
-                        'Type Regel': 'Contractregel',
-                        'Omschrijving Regel': ci.description || comp.contractName || '-',
-                        'Categorie Regel': comp.category || '',
-                        'Bedrag Ongesplitst (€)': rawAmt,
-                        'Bedrag Toegekend (€)': rawAmt * contractFactor,
-                        'PO Nummer': ci.poNumber || '-'
+                    contractItems.forEach(ci => {
+                        const rawAmt = parseFloat(ci.amount) || 0;
+                        allYearsRows.push({
+                            'Jaar': yr,
+                            ...baseFields,
+                            'Type Jaar': yearType,
+                            'Geverifieerd (Groen)': verified,
+                            'Type Regel': 'Contractregel',
+                            'Omschrijving Regel': ci.description || comp.contractName || '-',
+                            'Categorie Regel': comp.category || '',
+                            'Bedrag Ongesplitst (€)': rawAmt,
+                            'Bedrag Toegekend (€)': rawAmt * contractFactor,
+                            'PO Nummer': ci.poNumber || '-'
+                        });
                     });
-                });
-            }
 
-            if (extraCosts.length > 0) {
-                extraCosts.forEach(ex => {
-                    const rawAmt = parseFloat(ex.amount) || 0;
-                    const exCat = ex.category || 'Overig';
-                    const finalAmt = (exCat === 'Fixed extra') ? rawAmt : (rawAmt * contractFactor);
+                    extraCosts.forEach(ex => {
+                        const rawAmt = parseFloat(ex.amount) || 0;
+                        const exCat = ex.category || 'Overig';
+                        const finalAmt = (exCat === 'Fixed extra') ? rawAmt : (rawAmt * contractFactor);
 
-                    allYearsRows.push({
-                        'Jaar': yr,
-                        ...baseFields,
-                        'Type Jaar': yearType,
-                        'Geverifieerd (Groen)': verified,
-                        'Type Regel': 'Extra Kosten',
-                        'Omschrijving Regel': ex.description || 'Extra kosten',
-                        'Categorie Regel': exCat,
-                        'Bedrag Ongesplitst (€)': rawAmt,
-                        'Bedrag Toegekend (€)': finalAmt,
-                        'PO Nummer': ex.poNumber || '-'
+                        allYearsRows.push({
+                            'Jaar': yr,
+                            ...baseFields,
+                            'Type Jaar': yearType,
+                            'Geverifieerd (Groen)': verified,
+                            'Type Regel': 'Extra Kosten',
+                            'Omschrijving Regel': ex.description || 'Extra kosten',
+                            'Categorie Regel': exCat,
+                            'Bedrag Ongesplitst (€)': rawAmt,
+                            'Bedrag Toegekend (€)': finalAmt,
+                            'PO Nummer': ex.poNumber || '-'
+                        });
                     });
+
+                    if (contractItems.length === 0 && extraCosts.length === 0) {
+                        const estCosts = calculateCompanyYearlyCosts(comp, yr);
+                        allYearsRows.push({
+                            'Jaar': yr,
+                            ...baseFields,
+                            'Type Jaar': yearType,
+                            'Geverifieerd (Groen)': verified,
+                            'Type Regel': estCosts.isEstimated ? 'Geschat (Inflatie)' : 'Geen kosten',
+                            'Omschrijving Regel': estCosts.isEstimated
+                                ? `Prognose o.b.v. vorig jaar + ${appData.settings.inflationRate ?? 0}% inflatie`
+                                : '-',
+                            'Categorie Regel': comp.category || '',
+                            'Bedrag Ongesplitst (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
+                            'Bedrag Toegekend (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
+                            'PO Nummer': '-'
+                        });
+                    }
                 });
-            }
+            });
 
-            if (contractItems.length === 0 && extraCosts.length === 0) {
-                const estCosts = calculateCompanyYearlyCosts(comp, yr);
-                allYearsRows.push({
-                    'Jaar': yr,
-                    ...baseFields,
-                    'Type Jaar': yearType,
-                    'Geverifieerd (Groen)': verified,
-                    'Type Regel': estCosts.isEstimated ? 'Geschat (Inflatie)' : 'Geen kosten',
-                    'Omschrijving Regel': estCosts.isEstimated
-                        ? `Prognose o.b.v. vorig jaar + ${appData.settings.inflationRate ?? 0}% inflatie`
-                        : '-',
-                    'Categorie Regel': comp.category || '',
-                    'Bedrag Ongesplitst (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
-                    'Bedrag Toegekend (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
-                    'PO Nummer': '-'
-                });
-            }
-        });
-    });
+            const companyRows = appData.companies.map(comp => ({
+                'Bedrijf ID': comp.id || '',
+                'Bedrijfsnaam': comp.name || '',
+                'Status': comp.active !== false ? 'Actief' : 'Inactief',
+                'Contractnaam': comp.contractName || '',
+                'Categorie': comp.category || '',
+                'Afdeling': comp.department || '',
+                'Soort Contract': comp.contractType || '',
+                'Organisatie / Naam': comp.orgName || '',
+                'Telefoonnummer': comp.phone || '',
+                'E-mailadres': comp.email || '',
+                'Adresgegevens': comp.address || '',
+                'Omschrijving Werkzaamheden': comp.description || '',
+                'Start Contractdatum': comp.startDate || '',
+                'Duur (maanden)': comp.durationMonths ?? '',
+                'Compulsory': comp.compulsory || 'Nee',
+                'Link Contract': comp.linkContract || '',
+                'Link Rapport': comp.linkReport || ''
+            }));
 
-    // 2. Tabblad: Bedrijven Stamgegevens (1 rij per bedrijf)
-    const companyRows = appData.companies.map(comp => ({
-        'Bedrijf ID': comp.id || '',
-        'Bedrijfsnaam': comp.name || '',
-        'Status': comp.active !== false ? 'Actief' : 'Inactief',
-        'Contractnaam': comp.contractName || '',
-        'Categorie': comp.category || '',
-        'Afdeling': comp.department || '',
-        'Soort Contract': comp.contractType || '',
-        'Organisatie / Naam': comp.orgName || '',
-        'Telefoonnummer': comp.phone || '',
-        'E-mailadres': comp.email || '',
-        'Adresgegevens': comp.address || '',
-        'Omschrijving Werkzaamheden': comp.description || '',
-        'Start Contractdatum': comp.startDate || '',
-        'Duur (maanden)': comp.durationMonths ?? '',
-        'Compulsory': comp.compulsory || 'Nee',
-        'Link Contract': comp.linkContract || '',
-        'Link Rapport': comp.linkReport || ''
-    }));
+            const settingsRows = years.map(yr => ({
+                'Jaar': yr,
+                'Budget (€)': appData.settings.budgets?.[yr] ?? 0,
+                'Zichtbaar': (!appData.settings.yearVisibility || appData.settings.yearVisibility[yr] !== false) ? 'Ja' : 'Nee',
+                'Actief Jaar': yr === appData.activeYear ? 'Ja' : 'Nee',
+                'Inflatiepercentage (%)': appData.settings.inflationRate ?? 0,
+                'Inflatieprognose Aan': appData.settings.inflationEnabled !== false ? 'Ja' : 'Nee'
+            }));
 
-    // 3. Tabblad: Budgetten & Instellingen
-    const settingsRows = years.map(yr => ({
-        'Jaar': yr,
-        'Budget (€)': appData.settings.budgets?.[yr] ?? 0,
-        'Zichtbaar': (!appData.settings.yearVisibility || appData.settings.yearVisibility[yr] !== false) ? 'Ja' : 'Nee',
-        'Actief Jaar': yr === appData.activeYear ? 'Ja' : 'Nee',
-        'Inflatiepercentage (%)': appData.settings.inflationRate ?? 0,
-        'Inflatieprognose Aan': appData.settings.inflationEnabled !== false ? 'Ja' : 'Nee'
-    }));
+            const workbook = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(allYearsRows), 'Alle Jaargangen');
+            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(companyRows), 'Bedrijven Stamgegevens');
+            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(settingsRows), 'Budgetten & Instellingen');
 
-    // Excel-bestand opbouwen en downloaden
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(allYearsRows), 'Alle Jaargangen');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(companyRows), 'Bedrijven Stamgegevens');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(settingsRows), 'Budgetten & Instellingen');
-
-    const dateStr = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(workbook, `Contracten_Volledige_Export_${dateStr}.xlsx`);
-}
-
+            const dateStr = new Date().toISOString().slice(0, 10);
+            XLSX.writeFile(workbook, `Contracten_Volledige_Export_${dateStr}.xlsx`);
+        }
 
         function downloadExcelTemplate() {
-            const sampleData = [
-                {
-                    'Bedrijfsnaam': 'Voorbeeld Bedrijf A',
-                    'Contractnaam': 'Onderhoud Contract',
-                    'Soort Contract': 'Park',
-                    'Categorie': 'Fixed',
-                    'Afdeling': 'General',
-                    'Telefoon': '0612345678',
-                    'Email': 'info@voorbeeld.nl',
-                    'Omschrijving': 'Regulier onderhoud pand',
-                    'Contractbedrag': 12000,
-                    'Type Jaar': 'Boekjaar',
-                    'PO Nummer': 'PO-2026-99'
-                }
-            ];
+            const sampleData = [{
+                'Bedrijfsnaam': 'Voorbeeld Bedrijf A',
+                'Contractnaam': 'Onderhoud Contract',
+                'Soort Contract': 'Park',
+                'Categorie': 'Fixed',
+                'Afdeling': 'General',
+                'Telefoon': '0612345678',
+                'Email': 'info@voorbeeld.nl',
+                'Omschrijving': 'Regulier onderhoud pand',
+                'Contractbedrag': 12000,
+                'Type Jaar': 'Boekjaar',
+                'PO Nummer': 'PO-2026-99'
+            }];
 
             const ws = XLSX.utils.json_to_sheet(sampleData);
             const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, "Import Sjabloon");
-
-            XLSX.writeFile(wb, "Contracten_Import_Sjabloon.xlsx");
+            XLSX.utils.book_append_sheet(wb, ws, 'Import Sjabloon');
+            XLSX.writeFile(wb, 'Contracten_Import_Sjabloon.xlsx');
         }
 
         function importExcelFile(event) {
@@ -2153,8 +2062,7 @@
                         const name = row['Bedrijfsnaam'] || row['bedrijfsnaam'] || row['Name'] || row['name'];
                         if (!name) return;
 
-                        const exists = appData.companies.some(c => c.name.trim().toLowerCase() === String(name).trim().toLowerCase());
-                        if (exists) {
+                        if (appData.companies.some(c => c.name.trim().toLowerCase() === String(name).trim().toLowerCase())) {
                             skippedCount++;
                             return;
                         }
@@ -2168,28 +2076,26 @@
                         const yearlyData = {};
                         yearlyData[curYear] = {
                             contractItems: [{ description: contractName, amount: contractAmt, poNumber: String(poNum) }],
-                            yearType: yearType,
+                            yearType,
                             verified: false,
                             extraCosts: []
                         };
 
-                        const newCompany = {
+                        appData.companies.push({
                             id: 'comp_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
                             name: String(name).trim(),
                             active: true,
-                            contractName: contractName,
+                            contractName,
                             phone: row['Telefoon'] || '',
                             email: row['Email'] || '',
                             description: row['Omschrijving'] || '',
                             category: row['Categorie'] || appData.settings.categories[0],
                             department: row['Afdeling'] || appData.settings.departments[0],
-                            contractType: contractType,
+                            contractType,
                             durationMonths: 12,
                             compulsory: 'Nee',
-                            yearlyData: yearlyData
-                        };
-
-                        appData.companies.push(newCompany);
+                            yearlyData
+                        });
                         importedCount++;
                     });
 
@@ -2197,9 +2103,7 @@
                     saveData();
                     refreshDashboard();
                     closeReportModal();
-
                     alert(`Import voltooid!\n- Nieuwe bedrijven geïmporteerd: ${importedCount}\n- Dubbele bedrijven overgeslagen: ${skippedCount}`);
-
                 } catch (err) {
                     alert('Fout bij het inlezen van het Excel-bestand. Controleer het bestandsformaat.');
                     console.error(err);
@@ -2222,9 +2126,6 @@
         function escapeJsStr(str) {
             return String(str).replace(/'/g, "\\'").replace(/"/g, '\\"');
         }
-
-        // Direct opstarten van het systeem zodra dit script geladen is
-        initSystem();
     </script>
 </body>
 </html>
