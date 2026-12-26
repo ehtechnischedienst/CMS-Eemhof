@@ -220,7 +220,9 @@
                             <option value="ALL">Alle Verificaties</option>
                             <option value="VERIFIED">Alleen Geverifieerd (Groen)</option>
                             <option value="UNVERIFIED">Niet Geverifieerd</option>
+                            <option value="ESTIMATED">Alleen Geschat / Inflatie (Oranje)</option>
                         </select>
+
                     </div>
                 </div>
             </div>
@@ -1016,38 +1018,44 @@
         }
 
         function getFilteredCompanies() {
-            const searchVal = (document.getElementById('filterSearch')?.value || '').toLowerCase().trim();
-            const catVal = document.getElementById('filterCategory')?.value || 'ALL';
-            const statusVal = document.getElementById('filterStatus')?.value || 'ACTIVE';
-            const verifiedVal = document.getElementById('filterVerified')?.value || 'ALL';
-            const curYear = appData.activeYear;
+    const searchVal = (document.getElementById('filterSearch')?.value || '').toLowerCase().trim();
+    const catVal = document.getElementById('filterCategory')?.value || 'ALL';
+    const statusVal = document.getElementById('filterStatus')?.value || 'ACTIVE';
+    const verifiedVal = document.getElementById('filterVerified')?.value || 'ALL';
+    const curYear = appData.activeYear;
 
-            return appData.companies.filter(comp => {
-                const nameMatch = (comp.name || '').toLowerCase().includes(searchVal);
-                const descMatch = (comp.description || '').toLowerCase().includes(searchVal);
-                if (!nameMatch && !descMatch) return false;
+    return appData.companies.filter(comp => {
+        const nameMatch = (comp.name || '').toLowerCase().includes(searchVal);
+        const descMatch = (comp.description || '').toLowerCase().includes(searchVal);
+        if (!nameMatch && !descMatch) return false;
 
-                if (statusVal === 'ACTIVE' && comp.active === false) return false;
-                if (statusVal === 'INACTIVE' && comp.active !== false) return false;
+        if (statusVal === 'ACTIVE' && comp.active === false) return false;
+        if (statusVal === 'INACTIVE' && comp.active !== false) return false;
 
-                const yearInfo = comp.yearlyData ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)] || {}) : {};
+        const yearInfo = comp.yearlyData ? (comp.yearlyData[curYear] || comp.yearlyData[String(curYear)] || {}) : {};
 
-                if (catVal !== 'ALL') {
-                    const mainCatMatch = (comp.category === catVal);
-                    const hasExtraCatMatch = Array.isArray(yearInfo.extraCosts) && yearInfo.extraCosts.some(ex => ex.category === catVal);
+        if (catVal !== 'ALL') {
+            const mainCatMatch = (comp.category === catVal);
+            const hasExtraCatMatch = Array.isArray(yearInfo.extraCosts) && yearInfo.extraCosts.some(ex => ex.category === catVal);
 
-                    if (!mainCatMatch && !hasExtraCatMatch) {
-                        return false;
-                    }
-                }
-
-                const isVerified = yearInfo && (yearInfo.verified === true || yearInfo.verified === 'true');
-                if (verifiedVal === 'VERIFIED' && !isVerified) return false;
-                if (verifiedVal === 'UNVERIFIED' && isVerified) return false;
-
-                return true;
-            });
+            if (!mainCatMatch && !hasExtraCatMatch) {
+                return false;
+            }
         }
+
+        const isVerified = yearInfo && (yearInfo.verified === true || yearInfo.verified === 'true');
+        if (verifiedVal === 'VERIFIED' && !isVerified) return false;
+        if (verifiedVal === 'UNVERIFIED' && isVerified) return false;
+
+        if (verifiedVal === 'ESTIMATED') {
+            const costs = calculateCompanyYearlyCosts(comp, curYear, catVal);
+            if (!costs.isEstimated) return false;
+        }
+
+        return true;
+    });
+}
+
 
         function renderCompanyTable() {
             sortCompaniesAlphabetically();
