@@ -552,13 +552,18 @@
                 </button>
             </div>
 
-            <div class="p-6 space-y-4">
+                        <div class="p-6 space-y-4">
                 <div class="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-2">
                     <h4 class="text-xs font-bold text-slate-700 uppercase">Gegevens Exporteren</h4>
-                    <p class="text-xs text-slate-500">Download het volledige contractenoverzicht van het actieve jaar naar Excel.</p>
-                    <button onclick="exportToExcel()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors flex items-center gap-2">
-                        <i class="fa-solid fa-file-excel"></i> Exporteer Huidig Jaar naar Excel
-                    </button>
+                    <p class="text-xs text-slate-500">Download het overzicht van het actieve jaar of een volledige export van alle jaargangen en stamgegevens naar Excel.</p>
+                    <div class="flex flex-wrap gap-2">
+                        <button onclick="exportToExcel()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors flex items-center gap-2">
+                            <i class="fa-solid fa-file-excel"></i> Exporteer Huidig Jaar naar Excel
+                        </button>
+                        <button onclick="exportAllYearsToExcel()" class="bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors flex items-center gap-2">
+                            <i class="fa-solid fa-database"></i> Exporteer Alle Jaargangen (Compleet)
+                        </button>
+                    </div>
                 </div>
 
                 <div class="p-4 bg-slate-50 rounded-xl border border-slate-200/80 space-y-3">
@@ -1953,6 +1958,156 @@
 
             XLSX.writeFile(workbook, `Contracten_Overzicht_${curYear}.xlsx`);
         }
+        function exportAllYearsToExcel() {
+    sortCompaniesAlphabetically();
+
+    const years = Array.isArray(appData.settings.years) && appData.settings.years.length > 0
+        ? [...appData.settings.years].sort((a, b) => a - b)
+        : [appData.activeYear];
+
+    // 1. Tabblad: Alle Jaargangen (contractregels + extra kosten + alle stamgegevens)
+    const allYearsRows = [];
+
+    appData.companies.forEach(comp => {
+        const baseFields = {
+            'Bedrijf ID': comp.id || '',
+            'Bedrijfsnaam': comp.name || '',
+            'Status': comp.active !== false ? 'Actief' : 'Inactief',
+            'Contractnaam': comp.contractName || '',
+            'Categorie': comp.category || '',
+            'Afdeling': comp.department || '',
+            'Soort Contract': comp.contractType || '',
+            'Organisatie / Naam': comp.orgName || '',
+            'Telefoonnummer': comp.phone || '',
+            'E-mailadres': comp.email || '',
+            'Adresgegevens': comp.address || '',
+            'Omschrijving Werkzaamheden': comp.description || '',
+            'Start Contractdatum': comp.startDate || '',
+            'Duur (maanden)': comp.durationMonths ?? '',
+            'Compulsory': comp.compulsory || 'Nee',
+            'Link Contract': comp.linkContract || '',
+            'Link Rapport': comp.linkReport || ''
+        };
+
+        years.forEach(yr => {
+            const yearInfo = (comp.yearlyData && (comp.yearlyData[yr] || comp.yearlyData[String(yr)]))
+                ? (comp.yearlyData[yr] || comp.yearlyData[String(yr)])
+                : {};
+            const yearType = yearInfo.yearType || 'Boekjaar';
+            const verified = (yearInfo.verified === true || yearInfo.verified === 'true') ? 'Ja' : 'Nee';
+            const contractFactor = (yearType === 'Kalenderjaar') ? (9 / 12) : 1;
+
+            let contractItems = Array.isArray(yearInfo.contractItems) ? yearInfo.contractItems : [];
+            if (contractItems.length === 0 && (yearInfo.contractAmount > 0 || yearInfo.poNumber)) {
+                contractItems = [{
+                    description: comp.contractName || 'Contract',
+                    amount: yearInfo.contractAmount || 0,
+                    poNumber: yearInfo.poNumber || ''
+                }];
+            }
+
+            const extraCosts = Array.isArray(yearInfo.extraCosts) ? yearInfo.extraCosts : [];
+
+            if (contractItems.length > 0) {
+                contractItems.forEach(ci => {
+                    const rawAmt = parseFloat(ci.amount) || 0;
+                    allYearsRows.push({
+                        'Jaar': yr,
+                        ...baseFields,
+                        'Type Jaar': yearType,
+                        'Geverifieerd (Groen)': verified,
+                        'Type Regel': 'Contractregel',
+                        'Omschrijving Regel': ci.description || comp.contractName || '-',
+                        'Categorie Regel': comp.category || '',
+                        'Bedrag Ongesplitst (€)': rawAmt,
+                        'Bedrag Toegekend (€)': rawAmt * contractFactor,
+                        'PO Nummer': ci.poNumber || '-'
+                    });
+                });
+            }
+
+            if (extraCosts.length > 0) {
+                extraCosts.forEach(ex => {
+                    const rawAmt = parseFloat(ex.amount) || 0;
+                    const exCat = ex.category || 'Overig';
+                    const finalAmt = (exCat === 'Fixed extra') ? rawAmt : (rawAmt * contractFactor);
+
+                    allYearsRows.push({
+                        'Jaar': yr,
+                        ...baseFields,
+                        'Type Jaar': yearType,
+                        'Geverifieerd (Groen)': verified,
+                        'Type Regel': 'Extra Kosten',
+                        'Omschrijving Regel': ex.description || 'Extra kosten',
+                        'Categorie Regel': exCat,
+                        'Bedrag Ongesplitst (€)': rawAmt,
+                        'Bedrag Toegekend (€)': finalAmt,
+                        'PO Nummer': ex.poNumber || '-'
+                    });
+                });
+            }
+
+            if (contractItems.length === 0 && extraCosts.length === 0) {
+                const estCosts = calculateCompanyYearlyCosts(comp, yr);
+                allYearsRows.push({
+                    'Jaar': yr,
+                    ...baseFields,
+                    'Type Jaar': yearType,
+                    'Geverifieerd (Groen)': verified,
+                    'Type Regel': estCosts.isEstimated ? 'Geschat (Inflatie)' : 'Geen kosten',
+                    'Omschrijving Regel': estCosts.isEstimated
+                        ? `Prognose o.b.v. vorig jaar + ${appData.settings.inflationRate ?? 0}% inflatie`
+                        : '-',
+                    'Categorie Regel': comp.category || '',
+                    'Bedrag Ongesplitst (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
+                    'Bedrag Toegekend (€)': estCosts.isEstimated ? estCosts.totalCost : 0,
+                    'PO Nummer': '-'
+                });
+            }
+        });
+    });
+
+    // 2. Tabblad: Bedrijven Stamgegevens (1 rij per bedrijf)
+    const companyRows = appData.companies.map(comp => ({
+        'Bedrijf ID': comp.id || '',
+        'Bedrijfsnaam': comp.name || '',
+        'Status': comp.active !== false ? 'Actief' : 'Inactief',
+        'Contractnaam': comp.contractName || '',
+        'Categorie': comp.category || '',
+        'Afdeling': comp.department || '',
+        'Soort Contract': comp.contractType || '',
+        'Organisatie / Naam': comp.orgName || '',
+        'Telefoonnummer': comp.phone || '',
+        'E-mailadres': comp.email || '',
+        'Adresgegevens': comp.address || '',
+        'Omschrijving Werkzaamheden': comp.description || '',
+        'Start Contractdatum': comp.startDate || '',
+        'Duur (maanden)': comp.durationMonths ?? '',
+        'Compulsory': comp.compulsory || 'Nee',
+        'Link Contract': comp.linkContract || '',
+        'Link Rapport': comp.linkReport || ''
+    }));
+
+    // 3. Tabblad: Budgetten & Instellingen
+    const settingsRows = years.map(yr => ({
+        'Jaar': yr,
+        'Budget (€)': appData.settings.budgets?.[yr] ?? 0,
+        'Zichtbaar': (!appData.settings.yearVisibility || appData.settings.yearVisibility[yr] !== false) ? 'Ja' : 'Nee',
+        'Actief Jaar': yr === appData.activeYear ? 'Ja' : 'Nee',
+        'Inflatiepercentage (%)': appData.settings.inflationRate ?? 0,
+        'Inflatieprognose Aan': appData.settings.inflationEnabled !== false ? 'Ja' : 'Nee'
+    }));
+
+    // Excel-bestand opbouwen en downloaden
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(allYearsRows), 'Alle Jaargangen');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(companyRows), 'Bedrijven Stamgegevens');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(settingsRows), 'Budgetten & Instellingen');
+
+    const dateStr = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(workbook, `Contracten_Volledige_Export_${dateStr}.xlsx`);
+}
+
 
         function downloadExcelTemplate() {
             const sampleData = [
